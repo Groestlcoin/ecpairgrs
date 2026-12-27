@@ -1,6 +1,6 @@
 {
   "name": "ecpairgrs",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "description": "Client-side Groestlcoin JavaScript library ECPair",
   "type": "module",
   "main": "src/cjs/index.cjs",
