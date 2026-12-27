@@ -1,18 +1,29 @@
-export const typeforce = require('typeforce');
+import * as v from 'valibot';
 
-// exposed, external API
-export const Network = typeforce.compile({
-  messagePrefix: typeforce.oneOf(typeforce.Buffer, typeforce.String),
-  bip32: {
-    public: typeforce.UInt32,
-    private: typeforce.UInt32,
-  },
-  pubKeyHash: typeforce.UInt8,
-  scriptHash: typeforce.UInt8,
-  wif: typeforce.UInt8,
+const Uint32Schema = v.pipe(
+  v.number(),
+  v.integer(),
+  v.minValue(0),
+  v.maxValue(0xffffffff),
+);
+
+const Uint8Schema = v.pipe(
+  v.number(),
+  v.integer(),
+  v.minValue(0),
+  v.maxValue(0xff),
+);
+
+export const NetworkSchema = v.object({
+  messagePrefix: v.union([v.string(), v.instance(Uint8Array)]),
+  bech32: v.string(),
+  bip32: v.object({
+    public: Uint32Schema,
+    private: Uint32Schema,
+  }),
+  pubKeyHash: Uint8Schema,
+  scriptHash: Uint8Schema,
+  wif: Uint8Schema,
 });
 
-export const Buffer256bit = typeforce.BufferN(32);
-export const Array = typeforce.Array;
-export const Boolean = typeforce.Boolean; // tslint:disable-line variable-name
-export const maybe = typeforce.maybe;
+export const Buffer256Bit = v.pipe(v.instance(Uint8Array), v.length(32));

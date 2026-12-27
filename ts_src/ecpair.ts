@@ -1,57 +1,66 @@
 import { Network } from './networks';
 import * as networks from './networks';
 import * as types from './types';
-import * as randomBytes from 'randombytes';
 import * as wif from 'wifgrs';
 import { testEcc } from './testecc';
 export { networks };
+import * as v from 'valibot';
+import * as tools from 'uint8array-tools';
 
-const isOptions = types.typeforce.maybe(
-  types.typeforce.compile({
-    compressed: types.maybe(types.Boolean),
-    network: types.maybe(types.Network),
+const ECPairOptionsSchema = v.optional(
+  v.object({
+    compressed: v.optional(v.boolean()),
+    network: v.optional(types.NetworkSchema),
+    // https://github.com/fabian-hiller/valibot/issues/243#issuecomment-2182514063
+    rng: v.optional(
+      v.pipe(
+        v.instance(Function),
+        v.transform((func) => {
+          return (arg?: number) => {
+            const parsedArg = v.parse(v.optional(v.number()), arg);
+            const returnedValue = func(parsedArg);
+            const parsedReturn = v.parse(v.instance(Uint8Array), returnedValue);
+            return parsedReturn;
+          };
+        }),
+      ),
+    ),
   }),
 );
 
-const toXOnly = (pubKey: Buffer) =>
-  pubKey.length === 32 ? pubKey : pubKey.slice(1, 33);
+type ECPairOptions = v.InferOutput<typeof ECPairOptionsSchema>;
 
-interface ECPairOptions {
-  compressed?: boolean;
-  network?: Network;
-  rng?(arg0: number): Buffer;
-}
+const toXOnly = (pubKey: Uint8Array) =>
+  pubKey.length === 32 ? pubKey : pubKey.subarray(1, 33);
 
 export interface Signer {
-  publicKey: Buffer;
+  publicKey: Uint8Array;
   network?: any;
-  sign(hash: Buffer, lowR?: boolean): Buffer;
-  getPublicKey?(): Buffer;
+  sign(hash: Uint8Array, lowR?: boolean): Uint8Array;
 }
 
 export interface SignerAsync {
-  publicKey: Buffer;
+  publicKey: Uint8Array;
   network?: any;
-  sign(hash: Buffer, lowR?: boolean): Promise<Buffer>;
-  getPublicKey?(): Buffer;
+  sign(hash: Uint8Array, lowR?: boolean): Promise<Uint8Array>;
 }
 
 export interface ECPairInterface extends Signer {
   compressed: boolean;
   network: Network;
   lowR: boolean;
-  privateKey?: Buffer;
+  privateKey?: Uint8Array;
   toWIF(): string;
-  tweak(t: Buffer): ECPairInterface;
-  verify(hash: Buffer, signature: Buffer): boolean;
-  verifySchnorr(hash: Buffer, signature: Buffer): boolean;
-  signSchnorr(hash: Buffer): Buffer;
+  tweak(t: Uint8Array): ECPairInterface;
+  verify(hash: Uint8Array, signature: Uint8Array): boolean;
+  verifySchnorr(hash: Uint8Array, signature: Uint8Array): boolean;
+  signSchnorr(hash: Uint8Array): Uint8Array;
 }
 
 export interface ECPairAPI {
   isPoint(maybePoint: any): boolean;
-  fromPrivateKey(buffer: Buffer, options?: ECPairOptions): ECPairInterface;
-  fromPublicKey(buffer: Buffer, options?: ECPairOptions): ECPairInterface;
+  fromPrivateKey(buffer: Uint8Array, options?: ECPairOptions): ECPairInterface;
+  fromPublicKey(buffer: Uint8Array, options?: ECPairOptions): ECPairInterface;
   fromWIF(wifString: string, network?: Network | Network[]): ECPairInterface;
   makeRandom(options?: ECPairOptions): ECPairInterface;
 }
@@ -93,23 +102,25 @@ export function ECPairFactory(ecc: TinySecp256k1Interface): ECPairAPI {
   }
 
   function fromPrivateKey(
-    buffer: Buffer,
+    buffer: Uint8Array,
     options?: ECPairOptions,
   ): ECPairInterface {
-    types.typeforce(types.Buffer256bit, buffer);
+    v.parse(types.Buffer256Bit, buffer);
     if (!ecc.isPrivate(buffer))
       throw new TypeError('Private key not in range [1, n)');
-    types.typeforce(isOptions, options);
+    v.parse(ECPairOptionsSchema, options);
 
     return new ECPair(buffer, undefined, options);
   }
 
   function fromPublicKey(
-    buffer: Buffer,
+    buffer: Uint8Array,
     options?: ECPairOptions,
   ): ECPairInterface {
-    types.typeforce(ecc.isPoint, buffer);
-    types.typeforce(isOptions, options);
+    if (!ecc.isPoint(buffer)) {
+      throw new Error('Point not on the curve');
+    }
+    v.parse(ECPairOptionsSchema, options);
     return new ECPair(undefined, buffer, options);
   }
 
@@ -121,8 +132,8 @@ export function ECPairFactory(ecc: TinySecp256k1Interface): ECPairAPI {
     const version = decoded.version;
 
     // list of networks?
-    if (types.Array(network)) {
-      network = (network as Network[])
+    if (Array.isArray(network)) {
+      network = network
         .filter((x: Network) => {
           return version === x.wif;
         })
@@ -144,15 +155,28 @@ export function ECPairFactory(ecc: TinySecp256k1Interface): ECPairAPI {
     });
   }
 
+  /**
+   * Generates a random ECPairInterface.
+   *
+   * Uses `crypto.getRandomValues` under the hood for options.rng function, which is still an experimental feature as of Node.js 18.19.0. To work around this you can do one of the following:
+   * 1. Use a polyfill for crypto.getRandomValues()
+   * 2. Use the `--experimental-global-webcrypto` flag when running node.js.
+   * 3. Pass in a custom rng function to generate random values.
+   *
+   * @param {ECPairOptions} options - Options for the ECPairInterface.
+   * @return {ECPairInterface} A random ECPairInterface.
+   */
   function makeRandom(options?: ECPairOptions): ECPairInterface {
-    types.typeforce(isOptions, options);
+    v.parse(ECPairOptionsSchema, options);
     if (options === undefined) options = {};
-    const rng = options.rng || randomBytes;
+    const rng =
+      options.rng ||
+      ((size: any) => crypto.getRandomValues(new Uint8Array(size)));
 
     let d;
     do {
       d = rng(32);
-      types.typeforce(types.Buffer256bit, d);
+      v.parse(types.Buffer256Bit, d);
     } while (!ecc.isPrivate(d));
 
     return fromPrivateKey(d, options);
@@ -164,8 +188,8 @@ export function ECPairFactory(ecc: TinySecp256k1Interface): ECPairAPI {
     lowR: boolean;
 
     constructor(
-      private __D?: Buffer,
-      private __Q?: Buffer,
+      private __D?: Uint8Array,
+      private __Q?: Uint8Array,
       options?: ECPairOptions,
     ) {
       this.lowR = false;
@@ -174,22 +198,21 @@ export function ECPairFactory(ecc: TinySecp256k1Interface): ECPairAPI {
         options.compressed === undefined ? true : options.compressed;
       this.network = options.network || networks.bitcoin;
 
-      if (__Q !== undefined)
-        this.__Q = Buffer.from(ecc.pointCompress(__Q, this.compressed));
+      if (__Q !== undefined) this.__Q = ecc.pointCompress(__Q, this.compressed);
     }
 
-    get privateKey(): Buffer | undefined {
+    get privateKey(): Uint8Array | undefined {
       return this.__D;
     }
 
-    get publicKey(): Buffer {
+    get publicKey(): Uint8Array {
       if (!this.__Q) {
         // It is not possible for both `__Q` and `__D` to be `undefined` at the same time.
         // The factory methods guard for this.
         const p = ecc.pointFromScalar(this.__D!, this.compressed)!;
         // It is not possible for `p` to be null.
         // `fromPrivateKey()` checks that `__D` is a valid scalar.
-        this.__Q = Buffer.from(p);
+        this.__Q = p;
       }
 
       return this.__Q;
@@ -197,66 +220,73 @@ export function ECPairFactory(ecc: TinySecp256k1Interface): ECPairAPI {
 
     toWIF(): string {
       if (!this.__D) throw new Error('Missing private key');
-      return wif.encode(this.network.wif, this.__D, this.compressed);
+      return wif.encode({
+        compressed: this.compressed,
+        privateKey: this.__D,
+        version: this.network.wif,
+      });
     }
 
-    tweak(t: Buffer): ECPairInterface {
+    tweak(t: Uint8Array): ECPairInterface {
       if (this.privateKey) return this.tweakFromPrivateKey(t);
       return this.tweakFromPublicKey(t);
     }
 
-    sign(hash: Buffer, lowR?: boolean): Buffer {
+    sign(hash: Uint8Array, lowR?: boolean): Uint8Array {
       if (!this.__D) throw new Error('Missing private key');
       if (lowR === undefined) lowR = this.lowR;
       if (lowR === false) {
-        return Buffer.from(ecc.sign(hash, this.__D));
+        return ecc.sign(hash, this.__D);
       } else {
         let sig = ecc.sign(hash, this.__D);
-        const extraData = Buffer.alloc(32, 0);
+        const extraData = new Uint8Array(32);
         let counter = 0;
         // if first try is lowR, skip the loop
         // for second try and on, add extra entropy counting up
         while (sig[0] > 0x7f) {
           counter++;
-          extraData.writeUIntLE(counter, 0, 6);
+          tools.writeUInt32(extraData, 0, counter, 'LE');
           sig = ecc.sign(hash, this.__D, extraData);
         }
-        return Buffer.from(sig);
+        return sig;
       }
     }
 
-    signSchnorr(hash: Buffer): Buffer {
+    signSchnorr(hash: Uint8Array): Uint8Array {
       if (!this.privateKey) throw new Error('Missing private key');
       if (!ecc.signSchnorr)
         throw new Error('signSchnorr not supported by ecc library');
-      return Buffer.from(ecc.signSchnorr(hash, this.privateKey));
+      return ecc.signSchnorr(hash, this.privateKey);
     }
 
-    verify(hash: Buffer, signature: Buffer): boolean {
+    verify(hash: Uint8Array, signature: Uint8Array): boolean {
       return ecc.verify(hash, this.publicKey, signature);
     }
 
-    verifySchnorr(hash: Buffer, signature: Buffer): boolean {
+    verifySchnorr(hash: Uint8Array, signature: Uint8Array): boolean {
       if (!ecc.verifySchnorr)
         throw new Error('verifySchnorr not supported by ecc library');
       return ecc.verifySchnorr(hash, this.publicKey.subarray(1, 33), signature);
     }
 
-    private tweakFromPublicKey(t: Buffer): ECPairInterface {
+    private tweakFromPublicKey(t: Uint8Array): ECPairInterface {
       const xOnlyPubKey = toXOnly(this.publicKey);
       const tweakedPublicKey = ecc.xOnlyPointAddTweak(xOnlyPubKey, t);
       if (!tweakedPublicKey || tweakedPublicKey.xOnlyPubkey === null)
         throw new Error('Cannot tweak public key!');
-      const parityByte = Buffer.from([
+      const parityByte = Uint8Array.from([
         tweakedPublicKey.parity === 0 ? 0x02 : 0x03,
       ]);
       return fromPublicKey(
-        Buffer.concat([parityByte, tweakedPublicKey.xOnlyPubkey]),
-        { network: this.network, compressed: this.compressed },
+        tools.concat([parityByte, tweakedPublicKey.xOnlyPubkey]),
+        {
+          network: this.network,
+          compressed: this.compressed,
+        },
       );
     }
 
-    private tweakFromPrivateKey(t: Buffer): ECPairInterface {
+    private tweakFromPrivateKey(t: Uint8Array): ECPairInterface {
       const hasOddY =
         this.publicKey[0] === 3 ||
         (this.publicKey[0] === 4 && (this.publicKey[64] & 1) === 1);
@@ -267,7 +297,7 @@ export function ECPairFactory(ecc: TinySecp256k1Interface): ECPairAPI {
       const tweakedPrivateKey = ecc.privateAdd(privateKey!, t);
       if (!tweakedPrivateKey) throw new Error('Invalid tweaked private key!');
 
-      return fromPrivateKey(Buffer.from(tweakedPrivateKey), {
+      return fromPrivateKey(tweakedPrivateKey, {
         network: this.network,
         compressed: this.compressed,
       });

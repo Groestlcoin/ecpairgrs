@@ -1,17 +1,8 @@
 // https://en.bitcoin.it/wiki/List_of_address_prefixes
-export interface Network {
-  messagePrefix: string;
-  bech32: string;
-  bip32: Bip32;
-  pubKeyHash: number;
-  scriptHash: number;
-  wif: number;
-}
+import * as v from 'valibot';
+import { NetworkSchema } from './types';
 
-interface Bip32 {
-  public: number;
-  private: number;
-}
+export type Network = v.InferOutput<typeof NetworkSchema>;
 
 export const bitcoin: Network = {
   messagePrefix: '\x1CGroestlCoin Signed Message:\n',
